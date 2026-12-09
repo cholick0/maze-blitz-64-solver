@@ -6,15 +6,26 @@ import os
 TAB = b"1" * 35 + b"0" + b"1" * 220
 
 
-def bitset_bfs(joined, rows_n, cols_n, s, e):
+def bitset_bfs(joined, rows_n, cols_n, s, e, abort=True):
     """Bidirectional bit-parallel BFS over a big-int bitmask of open cells.
 
     Bit (N-1-k) of the mask is cell k (row-major, 0-based), because
     int(binary_string, 2) puts the first character at the top bit.
     Moving right (+1 cell) is >>1, down (+C cells) is >>C.
+
+    A bit-parallel layer costs the same however wide the frontier is,
+    so the two sides simply take turns expanding; the total number of
+    layers is the answer either way. With abort=True the search hands
+    over (returns -2) when the frontier is still narrow after 8, 20,
+    48 or 96 layers: then stepping the few frontier cells one by one
+    (cell_bfs) is cheaper than full-width layers. The thresholds are
+    set from measured frontier widths: a serpentine corridor has
+    width 2 at every checkpoint, a perfect maze stays under 16 even
+    at layer 96, while braided mazes, dense random walls, rooms and
+    open grids all grow past them.
     """
     n = rows_n * cols_n
-    open_mask = int(joined.translate(TAB), 2)
+    om = int(joined.translate(TAB), 2)
     full = (1 << n) - 1
     # Bits of the last column sit at LSB positions 0, C, 2C, ... :
     # position p is cell N-1-p, and cell N-1 is the bottom-right corner.
@@ -28,33 +39,48 @@ def bitset_bfs(joined, rows_n, cols_n, s, e):
     da = 0
     db = 0
     c = cols_n
-    om = open_mask
     while fa and fb:
-        if fa.bit_count() <= fb.bit_count():
-            na = ((((fa & not_last) >> 1) | ((fa & not_first) << 1)
-                   | (fa >> c) | (fa << c)) & om) & ~va
-            da += 1
-            if na & vb:
-                return da + db
-            va |= na
-            fa = na
-        else:
-            nb = ((((fb & not_last) >> 1) | ((fb & not_first) << 1)
-                   | (fb >> c) | (fb << c)) & om) & ~vb
-            db += 1
-            if nb & va:
-                return da + db
-            vb |= nb
-            fb = nb
+        if abort:
+            layers = da + db
+            if layers == 8 or layers == 20 or layers == 48 or layers == 96:
+                width = fa.bit_count() + fb.bit_count()
+                if width < (4 if layers == 8 else 6 if layers == 20
+                            else 10 if layers == 48 else 16):
+                    return -2
+        na = ((((fa & not_last) >> 1) | ((fa & not_first) << 1)
+               | (fa >> c) | (fa << c)) & (om ^ va))
+        da += 1
+        if na & vb:
+            return da + db
+        va |= na
+        fa = na
+        if not fa:
+            break
+        nb = ((((fb & not_last) >> 1) | ((fb & not_first) << 1)
+               | (fb >> c) | (fb << c)) & (om ^ vb))
+        db += 1
+        if nb & va:
+            return da + db
+        vb |= nb
+        fb = nb
     return -1
 
 
-def cell_bfs(joined, rows_n, cols_n, s, e):
+def cell_bfs(joined, rows_n, cols_n, s, e, switch=True):
     """Bidirectional BFS over a flat grid padded with a wall border.
 
     The padded grid is a bytearray; visited marks are written into it
     (1 = from S, 2 = from E), so the wall border removes every bounds
-    check and each cell is enqueued at most once per side.
+    check and each cell is enqueued at most once per side. Open cells
+    hold '.'/'S'/'E' (46/83/69), all above the wall byte 35, so one
+    comparison separates unvisited open cells from walls and marks.
+
+    With switch=True the search hands back (returns -2) when a
+    frontier grows decisively wide (48 cells on one side, e.g. a
+    door opening into an open area): the bit-parallel search then
+    finishes the maze faster. The check reuses the frontier lengths
+    the side selection already computes, so it costs nothing per
+    layer on a narrow frontier.
     """
     w = cols_n + 2
     grid = bytearray(b"#" * (w * (rows_n + 2)))
@@ -74,39 +100,43 @@ def cell_bfs(joined, rows_n, cols_n, s, e):
     db = 0
     g = grid
     while fa and fb:
-        if len(fa) <= len(fb):
+        la = len(fa)
+        lb = len(fb)
+        if switch and (la >= 48 or lb >= 48):
+            return -2
+        if la <= lb:
             da += 1
             na = []
             ap = na.append
             for x in fa:
                 y = x - 1
                 v = g[y]
-                if v == 2:
-                    return da + db
-                if v != 35 and v != 1:
+                if v > 35:
                     g[y] = 1
                     ap(y)
+                elif v == 2:
+                    return da + db
                 y = x + 1
                 v = g[y]
-                if v == 2:
-                    return da + db
-                if v != 35 and v != 1:
+                if v > 35:
                     g[y] = 1
                     ap(y)
+                elif v == 2:
+                    return da + db
                 y = x - w
                 v = g[y]
-                if v == 2:
-                    return da + db
-                if v != 35 and v != 1:
+                if v > 35:
                     g[y] = 1
                     ap(y)
+                elif v == 2:
+                    return da + db
                 y = x + w
                 v = g[y]
-                if v == 2:
-                    return da + db
-                if v != 35 and v != 1:
+                if v > 35:
                     g[y] = 1
                     ap(y)
+                elif v == 2:
+                    return da + db
             fa = na
         else:
             db += 1
@@ -115,32 +145,32 @@ def cell_bfs(joined, rows_n, cols_n, s, e):
             for x in fb:
                 y = x - 1
                 v = g[y]
-                if v == 1:
-                    return da + db
-                if v != 35 and v != 2:
+                if v > 35:
                     g[y] = 2
                     ap(y)
+                elif v == 1:
+                    return da + db
                 y = x + 1
                 v = g[y]
-                if v == 1:
-                    return da + db
-                if v != 35 and v != 2:
+                if v > 35:
                     g[y] = 2
                     ap(y)
+                elif v == 1:
+                    return da + db
                 y = x - w
                 v = g[y]
-                if v == 1:
-                    return da + db
-                if v != 35 and v != 2:
+                if v > 35:
                     g[y] = 2
                     ap(y)
+                elif v == 1:
+                    return da + db
                 y = x + w
                 v = g[y]
-                if v == 1:
-                    return da + db
-                if v != 35 and v != 2:
+                if v > 35:
                     g[y] = 2
                     ap(y)
+                elif v == 1:
+                    return da + db
             fb = nb
     return -1
 
@@ -161,19 +191,20 @@ def solve(data):
         i += r
         s = joined.find(83)
         e = joined.find(69)
-        n = r * c
-        sr, sc = divmod(s, c)
-        er, ec = divmod(e, c)
-        man = abs(sr - er) + abs(sc - ec)
-        open_cells = n - joined.count(35)
-        # Bit-parallel layers win when the frontier is wide (open grids,
-        # rooms, light random walls); the per-cell search wins when the
-        # path is a long thin corridor (serpentines, perfect mazes),
-        # where the bitset would pay a full-width layer per step.
-        if n > 600 and open_cells > 14 * man:
-            ap(bitset_bfs(joined, r, c, s, e))
+        # Tiny mazes go straight to the per-cell search. Larger ones
+        # start bit-parallel (wide frontiers: open grids, rooms, light
+        # random walls); a frontier that stays narrow (serpentines,
+        # perfect mazes) hands over to the per-cell search, and a
+        # per-cell frontier that suddenly explodes hands back.
+        if r * c <= 120:
+            ap(cell_bfs(joined, r, c, s, e, switch=False))
         else:
-            ap(cell_bfs(joined, r, c, s, e))
+            ans = bitset_bfs(joined, r, c, s, e)
+            if ans == -2:
+                ans = cell_bfs(joined, r, c, s, e)
+                if ans == -2:
+                    ans = bitset_bfs(joined, r, c, s, e, abort=False)
+            ap(ans)
     return ("\n".join(map(str, out)) + "\n").encode()
 
 

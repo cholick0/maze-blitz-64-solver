@@ -31,10 +31,15 @@ Two exact bidirectional BFS engines share one fast byte-level parser
   mazes), where a bit-parallel layer would pay full grid width for
   a one-cell frontier.
 
-The solver picks the engine per maze from the maze's shape, so a
-mixed batch gets the fast engine for every maze in it. Both engines
-stop the moment the two searches meet, which also makes unreachable
-mazes with a boxed-in `S` or `E` finish almost immediately.
+The solver starts each maze bit-parallel and watches the frontier
+width at layers 8, 20, 48 and 96: a frontier that stays narrow (a
+serpentine corridor has width 2 at every checkpoint) hands over to
+the per-cell search, and a per-cell frontier that grows decisively
+wide (a door opening into an open area) hands back. A mixed batch
+therefore gets the fast engine for every maze in it, with at most a
+few dozen probe layers wasted on a handoff. Both engines stop the
+moment the two searches meet, which also makes unreachable mazes
+with a boxed-in `S` or `E` finish almost immediately.
 
 ## License
 
